@@ -1,0 +1,13 @@
+{
+  "name": "lemon-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "scripts": {
+    "dev:server": "pnpm --filter @lemon/server dev",
+    "build": "pnpm --filter @lemon/shared build && pnpm --filter @lemon/server build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test"
+  }
+}
