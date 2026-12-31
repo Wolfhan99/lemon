@@ -96,7 +96,7 @@ export default function App() {
   // Auth Query
   const meQuery = useQuery({
     queryKey: ['auth-me'],
-    queryFn: () => authApi.me(),
+    queryFn: () => authApi.session(),
     retry: false,
   });
 
@@ -546,7 +546,9 @@ export default function App() {
 
       {toast && (
         <div
-          className="fixed top-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg text-xs font-medium text-white shadow-lg"
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 pointer-events-none px-4 py-2 rounded-full text-xs font-medium text-white shadow-lg"
           style={{ backgroundColor: '#262626' }}
         >
           {toast}

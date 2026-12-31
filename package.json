@@ -9,7 +9,7 @@
     "dev:web": "pnpm --filter @lemon/web dev",
     "dev:mobile": "pnpm --filter @lemon/mobile start",
     "build": "pnpm --filter @lemon/shared build && pnpm --filter @lemon/server build && pnpm --filter @lemon/web build",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "pnpm --filter @lemon/shared build && pnpm -r typecheck",
     "test": "pnpm -r test"
   }
 }

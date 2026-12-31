@@ -72,6 +72,25 @@ export function getLocalTzOffsetMinutes(): number {
 }
 
 export const authApi = {
+  session: async (): Promise<{ user: UserDto | null }> => {
+    const res = await request<{
+      authenticated: boolean;
+      user: UserDto | null;
+      canRefresh?: boolean;
+    }>('/auth/session', {}, false);
+    if (!res.user && res.canRefresh) {
+      const refreshed = await tryRefreshSession();
+      if (refreshed) {
+        const next = await request<{ authenticated: boolean; user: UserDto | null }>(
+          '/auth/session',
+          {},
+          false,
+        );
+        return { user: next.user };
+      }
+    }
+    return { user: res.user };
+  },
   me: () => request<{ user: UserDto }>('/auth/me', {}, true),
   login: (username: string, password: string) =>
     request<{ user: UserDto }>(

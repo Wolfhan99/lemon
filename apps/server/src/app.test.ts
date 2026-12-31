@@ -65,7 +65,38 @@ describe('Lemon Server API Integration', () => {
     expect(unauth.status).toBe(401);
   });
 
-  it('supports cookie login, refresh token rotation, /me, and logout', async () => {
+  it('supports cookie login, refresh token rotation, /session, /me, and logout', async () => {
+    const unauthSessionRes = await instance.app.request('/api/v1/auth/session');
+    expect(unauthSessionRes.status).toBe(200);
+    const unauthSession = (await unauthSessionRes.json()) as {
+      authenticated: boolean;
+      user: unknown;
+      canRefresh: boolean;
+    };
+    expect(unauthSession).toEqual({ authenticated: false, user: null, canRefresh: false });
+
+    const staleCookieSessionRes = await instance.app.request('/api/v1/auth/session', {
+      headers: { Cookie: 'lemon_refresh=stale-invalid-token' },
+    });
+    expect(staleCookieSessionRes.status).toBe(200);
+    const staleCookieSession = (await staleCookieSessionRes.json()) as {
+      authenticated: boolean;
+      user: unknown;
+      canRefresh: boolean;
+    };
+    expect(staleCookieSession).toEqual({ authenticated: false, user: null, canRefresh: false });
+
+    const authedSessionRes = await instance.app.request('/api/v1/auth/session', {
+      headers: authHeaders(),
+    });
+    expect(authedSessionRes.status).toBe(200);
+    const authedSession = (await authedSessionRes.json()) as {
+      authenticated: boolean;
+      user: { username: string };
+    };
+    expect(authedSession.authenticated).toBe(true);
+    expect(authedSession.user.username).toBe('admin');
+
     const meRes = await instance.app.request('/api/v1/auth/me', { headers: authHeaders() });
     expect(meRes.status).toBe(200);
 
