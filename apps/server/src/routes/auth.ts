@@ -11,12 +11,14 @@ import {
   hashPassword,
   sha256Hex,
   signAccessToken,
+  verifyAccessToken,
   verifyPassword,
 } from '../lib/crypto.js';
 import {
   ACCESS_COOKIE_NAME,
   REFRESH_COOKIE_NAME,
   createAuthMiddleware,
+  extractBearerOrCookieToken,
   type AuthVariables,
 } from '../middleware/auth.js';
 
@@ -196,6 +198,17 @@ export function createAuthRoutes(dbCtx: DatabaseContext, config: ServerConfig) {
     });
   });
 
+  function clearAuthCookies(c: Parameters<typeof deleteCookie>[0]): void {
+    const opts = {
+      httpOnly: true,
+      secure: config.cookieSecure,
+      sameSite: 'Lax' as const,
+      path: '/',
+    };
+    deleteCookie(c, ACCESS_COOKIE_NAME, opts);
+    deleteCookie(c, REFRESH_COOKIE_NAME, opts);
+  }
+
   router.post('/logout', async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const rawRefresh =
@@ -209,9 +222,52 @@ export function createAuthRoutes(dbCtx: DatabaseContext, config: ServerConfig) {
         .run();
     }
 
-    deleteCookie(c, ACCESS_COOKIE_NAME, { path: '/' });
-    deleteCookie(c, REFRESH_COOKIE_NAME, { path: '/' });
+    clearAuthCookies(c);
     return c.json({ ok: true });
+  });
+
+  router.get('/session', async (c) => {
+    const token = extractBearerOrCookieToken(c);
+    if (token) {
+      const payload = await verifyAccessToken(token, config.jwtSecret);
+      if (payload) {
+        const user = dbCtx.db.select().from(users).where(eq(users.id, payload.sub)).get();
+        if (user) {
+          return c.json({
+            authenticated: true,
+            user: {
+              id: user.id,
+              username: user.username,
+              displayName: user.displayName,
+              createdAt: user.createdAt,
+            },
+          });
+        }
+      }
+    }
+
+    const rawRefresh = getCookie(c, REFRESH_COOKIE_NAME);
+    let canRefresh = false;
+    if (rawRefresh) {
+      const session = dbCtx.db
+        .select()
+        .from(sessions)
+        .where(eq(sessions.refreshTokenHash, sha256Hex(rawRefresh)))
+        .get();
+      if (session && session.expiresAt >= Date.now()) {
+        const user = dbCtx.db.select().from(users).where(eq(users.id, session.userId)).get();
+        canRefresh = Boolean(user);
+      }
+      if (!canRefresh) {
+        clearAuthCookies(c);
+      }
+    }
+
+    return c.json({
+      authenticated: false,
+      user: null,
+      canRefresh,
+    });
   });
 
   const requireAuth = createAuthMiddleware(config.jwtSecret);
