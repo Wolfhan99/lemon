@@ -1,7 +1,7 @@
 import { buildMemoSnippet, type StatsOverviewDto, type TagDto, type UserDto } from '@lemon/shared';
 import { useQuery } from '@tanstack/react-query';
 import React, { useState } from 'react';
-import { ApiError, authApi, memosApi, statsApi } from '../api/client';
+import { memosApi, statsApi } from '../api/client';
 import { formatTimestamp } from '../lib/format';
 import type { ComposerLinkItem } from './MemoComposer';
 
@@ -295,39 +295,18 @@ export const StatsModal: React.FC<{
   );
 };
 
-/* ---------- Settings & Change Password Modal ---------- */
+/* ---------- Settings Modal ---------- */
 export const SettingsModal: React.FC<{
   open: boolean;
-  user: UserDto;
+  user: UserDto | null;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
+  onSignIn: () => void;
   onLogout: () => void;
   onClose: () => void;
   onNotify: (msg: string) => void;
-}> = ({ open, user, theme, onToggleTheme, onLogout, onClose, onNotify }) => {
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [saving, setSaving] = useState(false);
-
+}> = ({ open, user, theme, onToggleTheme, onSignIn, onLogout, onClose }) => {
   if (!open) return null;
-
-  async function handleChangePassword(e: React.FormEvent) {
-    e.preventDefault();
-    if (!currentPassword || newPassword.length < 6) return;
-    setSaving(true);
-    try {
-      await authApi.changePassword(currentPassword, newPassword);
-      setCurrentPassword('');
-      setNewPassword('');
-      onNotify('密码已更新，请重新登录');
-      onClose();
-      onLogout();
-    } catch (err) {
-      onNotify(err instanceof ApiError ? err.message : '修改密码失败');
-    } finally {
-      setSaving(false);
-    }
-  }
 
   return (
     <div
@@ -359,9 +338,11 @@ export const SettingsModal: React.FC<{
           className="p-3 rounded-xl text-xs space-y-1"
           style={{ backgroundColor: 'var(--fl-subtle)' }}
         >
-          <div className="font-medium">当前账号：{user.displayName} ({user.username})</div>
+          <div className="font-medium">
+            {user ? `当前账号：${user.displayName} (${user.username})` : '未登录 Google 账号'}
+          </div>
           <div style={{ color: 'var(--fl-text-secondary)' }}>
-            服务地址：{window.location.origin} · SQLite WAL
+            服务地址：{window.location.origin} · Firestore Cloud (lemon-db)
           </div>
         </div>
 
@@ -380,51 +361,30 @@ export const SettingsModal: React.FC<{
           </button>
         </div>
 
-        <form onSubmit={handleChangePassword} className="space-y-2.5 text-xs">
-          <div className="font-medium">修改登录密码</div>
-          <input
-            type="password"
-            placeholder="当前密码"
-            value={currentPassword}
-            onChange={(e) => setCurrentPassword(e.target.value)}
-            className="w-full h-9 px-3 rounded-lg outline-none"
-            style={{
-              backgroundColor: 'var(--fl-bg)',
-              border: '1px solid var(--fl-border)',
-              color: 'var(--fl-text)',
-            }}
-          />
-          <input
-            type="password"
-            placeholder="新密码（至少 6 位）"
-            value={newPassword}
-            onChange={(e) => setNewPassword(e.target.value)}
-            className="w-full h-9 px-3 rounded-lg outline-none"
-            style={{
-              backgroundColor: 'var(--fl-bg)',
-              border: '1px solid var(--fl-border)',
-              color: 'var(--fl-text)',
-            }}
-          />
-          <div className="flex items-center justify-between pt-1">
+        <div className="flex items-center justify-end gap-2 pt-1 text-xs">
+          {user ? (
             <button
               type="button"
               onClick={onLogout}
               className="px-3 py-1.5 rounded-lg text-red-500 cursor-pointer"
               style={{ backgroundColor: 'var(--fl-subtle)' }}
             >
-              退出登录
+              退出 Google 登录
             </button>
+          ) : (
             <button
-              type="submit"
-              disabled={saving || !currentPassword || newPassword.length < 6}
-              className="px-4 py-1.5 rounded-lg text-white font-medium cursor-pointer disabled:opacity-50"
+              type="button"
+              onClick={() => {
+                onClose();
+                onSignIn();
+              }}
+              className="px-4 py-1.5 rounded-lg text-white font-medium cursor-pointer"
               style={{ backgroundColor: 'var(--fl-green)' }}
             >
-              {saving ? '更新中...' : '保存新密码'}
+              使用 Google 账号登录
             </button>
-          </div>
-        </form>
+          )}
+        </div>
       </div>
     </div>
   );

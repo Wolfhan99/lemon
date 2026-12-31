@@ -1,16 +1,23 @@
 import {
+  applyLineFormat,
+  applyWrapFormat,
   buildMemoSnippet,
+  handleSmartNewline,
   type AttachmentDto,
+  type LineFormatMode,
   type MemoDto,
   type MemoLinkType,
   type TagDto,
 } from '@lemon/shared';
 import {
+  CheckSquare,
+  Code,
   ImagePlus,
   List,
   ListOrdered,
   Maximize2,
   Minimize2,
+  Quote,
   Send,
   X,
 } from 'lucide-react';
@@ -102,18 +109,34 @@ export const MemoComposer: React.FC<MemoComposerProps> = ({
     });
   }
 
-  function insertFormat(prefix: string, suffix: string) {
+  function insertFormat(prefix: string, suffix: string = prefix) {
     const ta = textareaRef.current;
     if (!ta) return;
-    const start = ta.selectionStart;
-    const end = ta.selectionEnd;
-    const selected = content.slice(start, end) || '文字';
-    const next = content.slice(0, start) + prefix + selected + suffix + content.slice(end);
-    setContent(next);
+    const res = applyWrapFormat(
+      content,
+      { start: ta.selectionStart, end: ta.selectionEnd },
+      prefix,
+      suffix,
+    );
+    setContent(res.text);
     requestAnimationFrame(() => {
       ta.focus();
-      const caret = start + prefix.length + selected.length;
-      ta.setSelectionRange(start + prefix.length, caret);
+      ta.setSelectionRange(res.selection.start, res.selection.end);
+    });
+  }
+
+  function applyLine(mode: LineFormatMode) {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    const res = applyLineFormat(
+      content,
+      { start: ta.selectionStart, end: ta.selectionEnd },
+      mode,
+    );
+    setContent(res.text);
+    requestAnimationFrame(() => {
+      ta.focus();
+      ta.setSelectionRange(res.selection.start, res.selection.end);
     });
   }
 
@@ -231,8 +254,19 @@ export const MemoComposer: React.FC<MemoComposerProps> = ({
           rows={zenMode ? 7 : 3}
           value={content}
           onChange={(e) => {
-            setContent(e.target.value);
-            updateTagAutocomplete(e.target.value, e.target.selectionStart);
+            const nextVal = e.target.value;
+            const smart = handleSmartNewline(content, nextVal);
+            if (smart) {
+              setContent(smart.text);
+              updateTagAutocomplete(smart.text, smart.selection.start);
+              requestAnimationFrame(() => {
+                const ta = textareaRef.current;
+                if (ta) ta.setSelectionRange(smart.selection.start, smart.selection.end);
+              });
+            } else {
+              setContent(nextVal);
+              updateTagAutocomplete(nextVal, e.target.selectionStart);
+            }
           }}
           onPaste={(e) => {
             const items = e.clipboardData?.files;
@@ -401,21 +435,66 @@ export const MemoComposer: React.FC<MemoComposerProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => insertFormat('\n- ', '')}
+            onClick={() => applyLine('bullet')}
             className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-black/5 cursor-pointer"
             style={{ color: 'var(--fl-text-muted)' }}
-            title="无序列表"
+            title="无序列表 (- )"
           >
             <List size={15} />
           </button>
           <button
             type="button"
-            onClick={() => insertFormat('\n1. ', '')}
+            onClick={() => applyLine('ordered')}
             className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-black/5 cursor-pointer"
             style={{ color: 'var(--fl-text-muted)' }}
-            title="有序列表"
+            title="有序列表 (1. )"
           >
             <ListOrdered size={15} />
+          </button>
+          <button
+            type="button"
+            onClick={() => applyLine('todo')}
+            className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-black/5 cursor-pointer"
+            style={{ color: 'var(--fl-text-muted)' }}
+            title="待办清单 (- [ ] )"
+          >
+            <CheckSquare size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => applyLine('quote')}
+            className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-black/5 cursor-pointer"
+            style={{ color: 'var(--fl-text-muted)' }}
+            title="引用块 (> )"
+          >
+            <Quote size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => insertFormat('`', '`')}
+            className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-black/5 cursor-pointer"
+            style={{ color: 'var(--fl-text-muted)' }}
+            title="行内代码 (`code`)"
+          >
+            <Code size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => insertFormat('~~', '~~')}
+            className="w-7 h-7 rounded-md flex items-center justify-center text-xs line-through hover:bg-black/5 cursor-pointer"
+            style={{ color: 'var(--fl-text-muted)' }}
+            title="删除线 (~~文字~~)"
+          >
+            S
+          </button>
+          <button
+            type="button"
+            onClick={() => applyLine('heading')}
+            className="w-7 h-7 rounded-md flex items-center justify-center text-[11px] font-bold hover:bg-black/5 cursor-pointer"
+            style={{ color: 'var(--fl-text-muted)' }}
+            title="小标题 (### )"
+          >
+            H3
           </button>
           <button
             type="button"

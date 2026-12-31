@@ -1,0 +1,185 @@
+{
+  "entities": {
+    "Memo": {
+      "title": "Memo",
+      "description": "A flomo-style memo card owned by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the memo owner (immutable).",
+          "maxLength": 128
+        },
+        "content": {
+          "type": "string",
+          "description": "Markdown/plain memo text including inline #multi/level tags.",
+          "maxLength": 20000
+        },
+        "tags": {
+          "type": "array",
+          "description": "Normalized list of tags extracted from content.",
+          "maxItems": 50,
+          "items": {
+            "type": "string",
+            "maxLength": 100
+          }
+        },
+        "isPinned": {
+          "type": "boolean",
+          "description": "Whether the memo is pinned to the top of the stream."
+        },
+        "attachmentIds": {
+          "type": "array",
+          "description": "Attachment document IDs linked to this memo.",
+          "maxItems": 9,
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "links": {
+          "type": "array",
+          "description": "Outgoing comment or reference links to other memos.",
+          "maxItems": 30,
+          "items": {
+            "type": "object",
+            "properties": {
+              "targetMemoId": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "linkType": {
+                "type": "string",
+                "enum": ["comment", "reference"]
+              }
+            },
+            "required": ["targetMemoId", "linkType"]
+          }
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Creation epoch timestamp in milliseconds (immutable)."
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Last modification epoch timestamp in milliseconds."
+        },
+        "deletedAt": {
+          "type": ["number", "null"],
+          "description": "Soft-delete epoch timestamp in milliseconds, or null when active."
+        }
+      },
+      "required": [
+        "ownerId",
+        "content",
+        "tags",
+        "isPinned",
+        "attachmentIds",
+        "links",
+        "createdAt",
+        "updatedAt",
+        "deletedAt"
+      ]
+    },
+    "Attachment": {
+      "title": "Attachment",
+      "description": "An image attachment owned by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the attachment owner (immutable).",
+          "maxLength": 128
+        },
+        "originalName": {
+          "type": "string",
+          "description": "Original filename of the uploaded image.",
+          "maxLength": 255
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "Image MIME type.",
+          "maxLength": 100
+        },
+        "size": {
+          "type": "number",
+          "description": "Compressed payload size in bytes (<= 750000)."
+        },
+        "dataUrl": {
+          "type": "string",
+          "description": "Compressed image data URL stored under Firestore 1 MiB limit.",
+          "maxLength": 900000
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Upload epoch timestamp in milliseconds (immutable)."
+        }
+      },
+      "required": ["ownerId", "originalName", "mimeType", "size", "dataUrl", "createdAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Per-user workspace preferences, pinned tags, and daily review state.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID (immutable).",
+          "maxLength": 128
+        },
+        "pinnedTags": {
+          "type": "array",
+          "description": "List of pinned tag paths.",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "maxLength": 100
+          }
+        },
+        "dailyReviewRules": {
+          "type": "object",
+          "description": "Daily review selection rules.",
+          "properties": {
+            "scope": {
+              "type": "string",
+              "enum": ["all", "include_tag", "exclude_tag", "untagged"]
+            },
+            "tag": { "type": ["string", "null"], "maxLength": 100 },
+            "rangeDays": { "type": ["number", "null"] },
+            "count": { "type": "number" }
+          },
+          "required": ["scope", "tag", "rangeDays", "count"]
+        },
+        "dailyReviewProgress": {
+          "type": ["object", "null"],
+          "description": "Current day's review deck and progress.",
+          "properties": {
+            "date": { "type": "string", "maxLength": 20 },
+            "memoIds": { "type": "array", "maxItems": 50 },
+            "currentIndex": { "type": "number" },
+            "completed": { "type": "boolean" }
+          }
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Last update epoch timestamp in milliseconds."
+        }
+      },
+      "required": ["ownerId", "pinnedTags", "dailyReviewRules", "dailyReviewProgress", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/memos/{memoId}": {
+      "schema": "Memo",
+      "description": "Private user memos queried with where('ownerId', '==', auth.uid)."
+    },
+    "/attachments/{attachmentId}": {
+      "schema": "Attachment",
+      "description": "Private user image attachments queried with where('ownerId', '==', auth.uid)."
+    },
+    "/user_settings/{userId}": {
+      "schema": "UserSettings",
+      "description": "Per-user pinned tags and daily review configuration keyed by auth UID."
+    }
+  }
+}

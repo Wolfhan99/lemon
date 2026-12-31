@@ -1,8 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
-import type { MemoDto, UserDto } from '@lemon/shared';
+import type { AttachmentDto, MemoDto, UserDto } from '@lemon/shared';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { StatusBar } from 'expo-status-bar';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -16,16 +16,21 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { DrawerMenu, type MobileView } from './components/DrawerMenu';
+import { ImageLightboxModal } from './components/ImageLightboxModal';
+import { MemoActionSheet } from './components/MemoActionSheet';
+import { MemoDetailModal } from './components/MemoDetailModal';
 import { MobileComposerModal } from './components/MobileComposerModal';
 import { MobileDailyReview } from './components/MobileDailyReview';
 import { MobileMemoCard } from './components/MobileMemoCard';
 import { MobileRandomWalk } from './components/MobileRandomWalk';
+import { ToastBar } from './components/ToastBar';
 import {
-  loadStoredSession,
   loadStoredTheme,
   mobileApi,
   saveStoredTheme,
+  subscribeAuth,
 } from './lib/api';
+import { animateLayout, enableLayoutAnimations, hapticLight } from './lib/feedback';
 import { formatTimestamp } from './lib/format';
 import { getThemeColors, type ThemeMode } from './lib/theme';
 import { AuthScreen } from './screens/AuthScreen';
@@ -51,26 +56,39 @@ function LemonMobileApp() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [composerOpen, setComposerOpen] = useState(false);
   const [commentTarget, setCommentTarget] = useState<MemoDto | null>(null);
-  const [editingMemo, setEditingMemo] = useState<MemoDto | null>(null);
+
+  // Detail screen stack (supports traversing linked memos & going back)
+  const [detailStack, setDetailStack] = useState<string[]>([]);
+  const [detailInitialEdit, setDetailInitialEdit] = useState(false);
+
+  // Custom ActionSheet & Lightbox & Toast
+  const [actionMemo, setActionMemo] = useState<MemoDto | null>(null);
+  const [lightboxState, setLightboxState] = useState<{
+    images: AttachmentDto[];
+    index: number;
+  } | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const colors = getThemeColors(themeMode);
 
+  const showToast = useCallback((msg: string) => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    setToastMsg(msg);
+    toastTimer.current = setTimeout(() => setToastMsg(null), 2000);
+  }, []);
+
   useEffect(() => {
-    void (async () => {
-      try {
-        const savedTheme = await loadStoredTheme();
-        setThemeMode(savedTheme);
-        const session = await loadStoredSession();
-        if (session) {
-          const { user: me } = await mobileApi.me();
-          setUser(me);
-        }
-      } catch {
-        setUser(null);
-      } finally {
-        setBooting(false);
-      }
-    })();
+    enableLayoutAnimations();
+    void loadStoredTheme().then(setThemeMode).catch(() => {});
+    const unsubscribe = subscribeAuth((authedUser) => {
+      setUser(authedUser);
+      setBooting(false);
+    });
+    return () => {
+      unsubscribe();
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    };
   }, []);
 
   const authed = Boolean(user);
@@ -82,8 +100,15 @@ function LemonMobileApp() {
         q: searchQuery || undefined,
         tag: selectedTag,
         date: selectedDate,
+        limit: 200,
       }),
     enabled: authed && view === 'all',
+  });
+
+  const allMemosLookupQuery = useQuery({
+    queryKey: ['m-memos-all'],
+    queryFn: () => mobileApi.listMemos({ limit: 500 }),
+    enabled: authed,
   });
 
   const trashQuery = useQuery({
@@ -116,8 +141,22 @@ function LemonMobileApp() {
     enabled: authed,
   });
 
+  const memoMap = useMemo(() => {
+    const map = new Map<string, MemoDto>();
+    for (const m of allMemosLookupQuery.data?.items ?? []) map.set(m.id, m);
+    for (const m of memosQuery.data?.items ?? []) map.set(m.id, m);
+    return map;
+  }, [allMemosLookupQuery.data?.items, memosQuery.data?.items]);
+
+  const activeDetailMemo = useMemo(() => {
+    if (detailStack.length === 0) return null;
+    const topId = detailStack[detailStack.length - 1];
+    return memoMap.get(topId) ?? null;
+  }, [detailStack, memoMap]);
+
   function refreshAll() {
     void qc.invalidateQueries({ queryKey: ['m-memos'] });
+    void qc.invalidateQueries({ queryKey: ['m-memos-all'] });
     void qc.invalidateQueries({ queryKey: ['m-trash'] });
     void qc.invalidateQueries({ queryKey: ['m-tags'] });
     void qc.invalidateQueries({ queryKey: ['m-overview'] });
@@ -126,9 +165,24 @@ function LemonMobileApp() {
   }
 
   function toggleTheme() {
+    animateLayout();
     const next: ThemeMode = themeMode === 'light' ? 'dark' : 'light';
     setThemeMode(next);
     void saveStoredTheme(next);
+  }
+
+  function openDetail(memo: MemoDto, startEditing = false) {
+    setDetailInitialEdit(startEditing);
+    setDetailStack([memo.id]);
+  }
+
+  function openLinkedMemoById(memoId: string) {
+    if (!memoMap.has(memoId)) {
+      showToast('目标笔记已删除或不可见');
+      return;
+    }
+    setDetailInitialEdit(false);
+    setDetailStack((prev) => [...prev, memoId]);
   }
 
   async function handleLogout() {
@@ -136,6 +190,7 @@ function LemonMobileApp() {
     qc.clear();
     setUser(null);
     setDrawerOpen(false);
+    setDetailStack([]);
   }
 
   if (booting) {
@@ -186,7 +241,14 @@ function LemonMobileApp() {
 
       {/* Top App Bar */}
       <View style={[styles.topBar, { backgroundColor: colors.bg }]}>
-        <Pressable onPress={() => setDrawerOpen(true)} hitSlop={10} style={styles.topIconBtn}>
+        <Pressable
+          onPress={() => {
+            hapticLight();
+            setDrawerOpen(true);
+          }}
+          hitSlop={10}
+          style={styles.topIconBtn}
+        >
           <Ionicons name="menu-outline" size={24} color={colors.text} />
         </Pressable>
         <Text numberOfLines={1} style={[styles.topTitle, { color: colors.text }]}>
@@ -194,13 +256,19 @@ function LemonMobileApp() {
         </Text>
         <Pressable
           onPress={() => {
+            hapticLight();
+            animateLayout();
             setView('all');
             setSearchOpen((v) => !v);
           }}
           hitSlop={10}
           style={styles.topIconBtn}
         >
-          <Ionicons name="search-outline" size={21} color={colors.text} />
+          <Ionicons
+            name={searchOpen ? 'close-outline' : 'search-outline'}
+            size={22}
+            color={colors.text}
+          />
         </Pressable>
       </View>
 
@@ -220,7 +288,7 @@ function LemonMobileApp() {
           />
           {searchQuery ? (
             <Pressable onPress={() => setSearchQuery('')} style={styles.searchClear}>
-              <Text style={{ color: colors.textMuted, fontSize: 13 }}>✕</Text>
+              <Ionicons name="close-circle" size={17} color={colors.textMuted} />
             </Pressable>
           ) : null}
         </View>
@@ -229,16 +297,19 @@ function LemonMobileApp() {
       {/* Active Filter Strip */}
       {view === 'all' && (selectedTag || selectedDate) && (
         <View style={[styles.filterStrip, { backgroundColor: colors.greenSoft }]}>
-          <Text style={{ color: colors.greenText, fontSize: 12 }}>
+          <Text style={{ color: colors.greenText, fontSize: 12.5, fontWeight: '500' }}>
             筛选：{selectedTag ? `#${selectedTag}` : ''} {selectedDate || ''}
           </Text>
           <Pressable
             onPress={() => {
+              hapticLight();
+              animateLayout();
               setSelectedTag(null);
               setSelectedDate(null);
             }}
+            hitSlop={8}
           >
-            <Text style={{ color: colors.greenText, fontSize: 12, fontWeight: '600' }}>清除</Text>
+            <Text style={{ color: colors.greenText, fontSize: 12.5, fontWeight: '700' }}>清除</Text>
           </Pressable>
         </View>
       )}
@@ -259,8 +330,8 @@ function LemonMobileApp() {
             }
             ListEmptyComponent={
               <View style={styles.emptyBox}>
-                <Text style={{ color: colors.textMuted, fontSize: 13 }}>
-                  {memosQuery.isLoading ? '加载中...' : '还没有笔记，点击下方输入框开始记录'}
+                <Text style={{ color: colors.textMuted, fontSize: 13.5 }}>
+                  {memosQuery.isLoading ? '同步云端笔记中...' : '还没有笔记，点击下方输入框开始记录'}
                 </Text>
               </View>
             }
@@ -268,22 +339,18 @@ function LemonMobileApp() {
               <MobileMemoCard
                 memo={item}
                 colors={colors}
-                onTagPress={(tag) => setSelectedTag(selectedTag === tag ? null : tag)}
-                onComment={(m) => {
-                  setEditingMemo(null);
-                  setCommentTarget(m);
-                  setComposerOpen(true);
+                onPress={(m) => openDetail(m, false)}
+                onOpenActions={(m) => setActionMemo(m)}
+                onTagPress={(tag) => {
+                  animateLayout();
+                  setSelectedTag(selectedTag === tag ? null : tag);
                 }}
-                onTogglePin={(m) => {
-                  void mobileApi.updateMemo(m.id, { isPinned: !m.isPinned }).then(refreshAll);
-                }}
-                onEdit={(m) => {
-                  setCommentTarget(null);
-                  setEditingMemo(m);
-                  setComposerOpen(true);
-                }}
-                onDelete={(id) => {
-                  void mobileApi.deleteMemo(id, false).then(refreshAll);
+                onOpenLightbox={(images, index) => setLightboxState({ images, index })}
+                onOpenLinkedMemo={openLinkedMemoById}
+                onToggleTodo={(id, nextContent) => {
+                  void mobileApi.updateMemo(id, { content: nextContent }).then(() => {
+                    refreshAll();
+                  });
                 }}
               />
             )}
@@ -307,6 +374,7 @@ function LemonMobileApp() {
                 links: [{ targetMemoId, linkType: 'comment' }],
               });
               refreshAll();
+              showToast('批注已保存');
             }}
             onGoRandomWalk={() => setView('random')}
           />
@@ -321,6 +389,7 @@ function LemonMobileApp() {
                 links: [{ targetMemoId, linkType: 'comment' }],
               });
               refreshAll();
+              showToast('批注已保存');
             }}
             onGoAllMemos={() => setView('all')}
           />
@@ -333,7 +402,7 @@ function LemonMobileApp() {
             contentContainerStyle={styles.listContent}
             ListEmptyComponent={
               <View style={styles.emptyBox}>
-                <Text style={{ color: colors.textMuted, fontSize: 13 }}>回收站是空的</Text>
+                <Text style={{ color: colors.textMuted, fontSize: 13.5 }}>回收站是空的</Text>
               </View>
             }
             renderItem={({ item }) => (
@@ -347,11 +416,18 @@ function LemonMobileApp() {
                   <Text style={{ color: colors.textMuted, fontSize: 12 }}>
                     {formatTimestamp(item.createdAt)}
                   </Text>
-                  <View style={{ flexDirection: 'row', gap: 12 }}>
+                  <View style={{ flexDirection: 'row', gap: 14 }}>
                     <Pressable
-                      onPress={() => void mobileApi.restoreMemo(item.id).then(refreshAll)}
+                      onPress={() => {
+                        hapticLight();
+                        animateLayout();
+                        void mobileApi.restoreMemo(item.id).then(() => {
+                          refreshAll();
+                          showToast('已恢复笔记');
+                        });
+                      }}
                     >
-                      <Text style={{ color: colors.greenText, fontSize: 12, fontWeight: '600' }}>
+                      <Text style={{ color: colors.greenText, fontSize: 12.5, fontWeight: '600' }}>
                         恢复
                       </Text>
                     </Pressable>
@@ -362,13 +438,18 @@ function LemonMobileApp() {
                           {
                             text: '删除',
                             style: 'destructive',
-                            onPress: () =>
-                              void mobileApi.deleteMemo(item.id, true).then(refreshAll),
+                            onPress: () => {
+                              animateLayout();
+                              void mobileApi.deleteMemo(item.id, true).then(() => {
+                                refreshAll();
+                                showToast('已彻底删除');
+                              });
+                            },
                           },
                         ])
                       }
                     >
-                      <Text style={{ color: colors.danger, fontSize: 12 }}>彻底删除</Text>
+                      <Text style={{ color: colors.danger, fontSize: 12.5 }}>彻底删除</Text>
                     </Pressable>
                   </View>
                 </View>
@@ -391,33 +472,37 @@ function LemonMobileApp() {
         >
           <Pressable
             onPress={() => {
-              setEditingMemo(null);
+              hapticLight();
               setCommentTarget(null);
               setComposerOpen(true);
             }}
             style={[styles.quickInputPill, { backgroundColor: colors.subtle }]}
           >
-            <Text style={{ color: colors.textMuted, fontSize: 14 }}>现在的想法是...</Text>
+            <Text style={{ color: colors.textMuted, fontSize: 14.5 }}>现在的想法是...</Text>
           </Pressable>
           <Pressable
             onPress={() => {
-              setEditingMemo(null);
+              hapticLight();
               setCommentTarget(null);
               setComposerOpen(true);
             }}
-            style={[styles.fabBtn, { backgroundColor: colors.green }]}
+            style={({ pressed }) => [
+              styles.fabBtn,
+              { backgroundColor: colors.green, opacity: pressed ? 0.85 : 1 },
+            ]}
           >
-            <Ionicons name="add" size={24} color="#fff" />
+            <Ionicons name="add" size={25} color="#fff" />
           </Pressable>
         </View>
       )}
 
-      {/* Left Slide-Out Drawer */}
+      {/* Animated Left Slide-Out Drawer */}
       <DrawerMenu
         visible={drawerOpen}
         colors={colors}
         themeMode={themeMode}
         displayName={user.displayName}
+        userEmail={user.username}
         overview={overviewQuery.data}
         heatmapDays={heatmapQuery.data?.days ?? []}
         tags={tagsQuery.data?.tags ?? []}
@@ -430,6 +515,7 @@ function LemonMobileApp() {
         onClose={() => setDrawerOpen(false)}
         onToggleTheme={toggleTheme}
         onSelectView={(v) => {
+          animateLayout();
           setView(v);
           if (v === 'all') {
             setSelectedTag(null);
@@ -437,38 +523,115 @@ function LemonMobileApp() {
           }
         }}
         onSelectTag={(t) => {
+          animateLayout();
           setView('all');
           setSelectedTag(t);
         }}
         onSelectDate={(d) => {
+          animateLayout();
           setView('all');
           setSelectedDate(d);
         }}
         onLogout={() => void handleLogout()}
       />
 
-      {/* Quick Composer / Edit / Comment Bottom Sheet */}
+      {/* Memo Detail & Seamless In-Place Edit Screen */}
+      <MemoDetailModal
+        memo={activeDetailMemo}
+        initialEditMode={detailInitialEdit}
+        canGoBackInStack={detailStack.length > 1}
+        colors={colors}
+        tags={tagsQuery.data?.tags ?? []}
+        onClose={() => {
+          setDetailStack([]);
+          setDetailInitialEdit(false);
+        }}
+        onGoBackStack={() => {
+          setDetailInitialEdit(false);
+          setDetailStack((prev) => prev.slice(0, -1));
+        }}
+        onOpenLinkedMemo={openLinkedMemoById}
+        onTagPress={(tag) => {
+          animateLayout();
+          setView('all');
+          setSelectedTag(tag);
+        }}
+        onComment={(m) => {
+          setCommentTarget(m);
+          setComposerOpen(true);
+        }}
+        onOpenActions={(m) => setActionMemo(m)}
+        onOpenLightbox={(images, index) => setLightboxState({ images, index })}
+        onSaveEdit={async (id, input) => {
+          await mobileApi.updateMemo(id, input);
+          refreshAll();
+          showToast('修改已保存');
+        }}
+        onQuickToggleTodo={async (id, nextContent) => {
+          await mobileApi.updateMemo(id, { content: nextContent });
+          refreshAll();
+        }}
+      />
+
+      {/* Custom Animated Action Sheet */}
+      <MemoActionSheet
+        memo={actionMemo}
+        colors={colors}
+        onClose={() => setActionMemo(null)}
+        onEdit={(m) => openDetail(m, true)}
+        onComment={(m) => {
+          setCommentTarget(m);
+          setComposerOpen(true);
+        }}
+        onTogglePin={(m) => {
+          animateLayout();
+          void mobileApi.updateMemo(m.id, { isPinned: !m.isPinned }).then(() => {
+            refreshAll();
+            showToast(m.isPinned ? '已取消置顶' : '已置顶');
+          });
+        }}
+        onDelete={(id) => {
+          animateLayout();
+          if (detailStack.includes(id)) {
+            setDetailStack([]);
+          }
+          void mobileApi.deleteMemo(id, false).then(() => {
+            refreshAll();
+            showToast('已移入回收站');
+          });
+        }}
+        onToast={showToast}
+      />
+
+      {/* Quick Composer / Comment Bottom Sheet */}
       <MobileComposerModal
         visible={composerOpen}
         colors={colors}
         tags={tagsQuery.data?.tags ?? []}
         recentMemos={memosQuery.data?.items ?? []}
         commentTarget={commentTarget}
-        editingMemo={editingMemo}
         onClose={() => {
           setComposerOpen(false);
           setCommentTarget(null);
-          setEditingMemo(null);
         }}
         onSubmitNew={async (input) => {
+          animateLayout();
           await mobileApi.createMemo(input);
           refreshAll();
         }}
-        onSubmitEdit={async (id, content) => {
-          await mobileApi.updateMemo(id, { content });
-          refreshAll();
-        }}
+        onToast={showToast}
       />
+
+      {/* Fullscreen Image Lightbox */}
+      <ImageLightboxModal
+        visible={Boolean(lightboxState)}
+        images={lightboxState?.images ?? []}
+        initialIndex={lightboxState?.index ?? 0}
+        onClose={() => setLightboxState(null)}
+      />
+
+      {/* Floating Capsule Toast */}
+      <ToastBar message={toastMsg} colors={colors} />
     </SafeAreaView>
   );
 }
@@ -487,30 +650,38 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   centerScreen: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   topBar: {
-    height: 48,
+    height: 50,
     paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  topIconBtn: { width: 34, height: 34, justifyContent: 'center', alignItems: 'center' },
-  topTitle: { fontSize: 16, fontWeight: '700', flex: 1, textAlign: 'center' },
-  searchWrap: { paddingHorizontal: 14, paddingBottom: 8, position: 'relative' },
-  searchInput: { height: 38, borderWidth: 1, borderRadius: 9, paddingHorizontal: 12, paddingRight: 32, fontSize: 13.5 },
-  searchClear: { position: 'absolute', right: 24, top: 9 },
+  topIconBtn: { width: 36, height: 36, justifyContent: 'center', alignItems: 'center' },
+  topTitle: { fontSize: 16.5, fontWeight: '700', flex: 1, textAlign: 'center' },
+  searchWrap: { paddingHorizontal: 14, paddingBottom: 10, position: 'relative' },
+  searchInput: {
+    height: 40,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 11,
+    paddingHorizontal: 13,
+    paddingRight: 36,
+    fontSize: 14,
+  },
+  searchClear: { position: 'absolute', right: 24, top: 11 },
   filterStrip: {
     marginHorizontal: 14,
-    marginBottom: 8,
+    marginBottom: 10,
     paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 8,
+    paddingVertical: 8,
+    borderRadius: 10,
     flexDirection: 'row',
     justifyContent: 'space-between',
+    alignItems: 'center',
   },
-  listContent: { paddingHorizontal: 14, paddingTop: 4, paddingBottom: 20 },
-  emptyBox: { paddingVertical: 60, alignItems: 'center' },
+  listContent: { paddingHorizontal: 14, paddingTop: 4, paddingBottom: 24 },
+  emptyBox: { paddingVertical: 64, alignItems: 'center' },
   bottomBar: {
-    borderTopWidth: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 14,
     paddingVertical: 10,
     flexDirection: 'row',
@@ -530,7 +701,22 @@ const styles = StyleSheet.create({
     borderRadius: 21,
     justifyContent: 'center',
     alignItems: 'center',
+    shadowColor: '#30cf79',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.28,
+    shadowRadius: 8,
+    elevation: 5,
   },
-  trashCard: { borderWidth: 1, borderRadius: 9, padding: 14, marginBottom: 10, gap: 8 },
-  trashHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  trashCard: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 14,
+    padding: 15,
+    marginBottom: 10,
+  },
+  trashHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
 });

@@ -5,3 +5,8 @@ packages:
 allowBuilds:
   better-sqlite3: true
   esbuild: true
+  "@firebase/util": false
+  protobufjs: false
+
+overrides:
+  "@types/react": "19.0.10"
