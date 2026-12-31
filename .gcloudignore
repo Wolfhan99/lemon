@@ -1,0 +1,21 @@
+# Ignore everything except Cloud Run runtime artifacts (server.mjs, package.json, Procfile, apps/web/dist)
+.git/
+.gitignore
+.env*
+.verify-data/
+data/
+node_modules/
+**/node_modules/
+apps/mobile/
+apps/server/
+apps/web/src/
+apps/web/public/
+apps/web/node_modules/
+packages/
+docker/
+scripts/
+*.md
+*.map
+*.tsbuildinfo
+*.apk
+android-wrapper/

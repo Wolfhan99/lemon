@@ -26,3 +26,9 @@ data/
 Thumbs.db
 coverage/
 *.tsbuildinfo
+
+# Android build outputs & local APKs
+*.apk
+*.idsig
+.kotlin/
+android-wrapper/

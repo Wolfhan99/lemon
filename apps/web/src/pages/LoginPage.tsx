@@ -1,26 +1,38 @@
-import React, { useState } from 'react';
-import { ApiError, authApi } from '../api/client';
 import type { UserDto } from '@lemon/shared';
+import React, { useState } from 'react';
+import { authApi } from '../api/client';
+import { getStandaloneBrowserUrl, isEmbeddedWebview } from '../firebase';
 
 interface LoginPageProps {
   onSuccess: (user: UserDto) => void;
 }
 
+const POPUP_FALLBACK_CODES = new Set([
+  'auth/popup-blocked',
+  'auth/popup-closed-by-user',
+  'auth/cancelled-popup-request',
+  'auth/unauthorized-domain',
+]);
+
 export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
-  const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [showBrowserFallback, setShowBrowserFallback] = useState(() => isEmbeddedWebview());
   const [loading, setLoading] = useState(false);
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleGoogleLogin() {
     setError(null);
     setLoading(true);
     try {
-      const { user } = await authApi.login(username.trim(), password);
-      onSuccess(user);
+      const { user } = await authApi.signInGoogle();
+      if (user) {
+        onSuccess(user);
+      }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '登录失败，请检查服务是否运行');
+      const code = (err as { code?: string })?.code ?? '';
+      if (POPUP_FALLBACK_CODES.has(code)) {
+        setShowBrowserFallback(true);
+      }
+      setError(err instanceof Error ? err.message : 'Google 登录失败，请重试');
     } finally {
       setLoading(false);
     }
@@ -41,7 +53,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
               className="text-[11px] font-semibold px-1.5 py-0.5 rounded"
               style={{ backgroundColor: '#323232', color: '#facc15' }}
             >
-              VPS
+              CLOUD
             </span>
           </div>
           <p className="text-xs" style={{ color: 'var(--fl-text-muted)' }}>
@@ -49,59 +61,33 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="space-y-1.5">
-            <label className="block text-xs" style={{ color: 'var(--fl-text-secondary)' }}>
-              账号
-            </label>
-            <input
-              type="text"
-              required
-              autoFocus
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder="输入管理员用户名"
-              className="w-full h-10 px-3 rounded-lg text-sm outline-none transition-colors"
-              style={{
-                backgroundColor: 'var(--fl-bg)',
-                border: '1px solid var(--fl-border-strong)',
-                color: 'var(--fl-text)',
-              }}
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="block text-xs" style={{ color: 'var(--fl-text-secondary)' }}>
-              密码
-            </label>
-            <input
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="输入登录密码"
-              className="w-full h-10 px-3 rounded-lg text-sm outline-none transition-colors"
-              style={{
-                backgroundColor: 'var(--fl-bg)',
-                border: '1px solid var(--fl-border-strong)',
-                color: 'var(--fl-text)',
-              }}
-            />
-          </div>
-
+        <div className="space-y-3">
           {error && (
             <div className="text-xs px-3 py-2 rounded-lg bg-red-500/10 text-red-500">{error}</div>
           )}
 
           <button
-            type="submit"
+            type="button"
             disabled={loading}
+            onClick={() => void handleGoogleLogin()}
             className="w-full h-10 rounded-lg text-sm font-medium text-white transition-opacity disabled:opacity-60 cursor-pointer"
             style={{ backgroundColor: 'var(--fl-green)' }}
           >
-            {loading ? '登录中...' : '登录我的 Lemon'}
+            {loading ? '正在连接 Google...' : '使用 Google 账号登录'}
           </button>
-        </form>
+
+          {showBrowserFallback && (
+            <a
+              href={getStandaloneBrowserUrl()}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="block w-full text-center text-xs py-2 rounded-lg underline"
+              style={{ color: 'var(--fl-green-text)' }}
+            >
+              Open in Browser to Sign In
+            </a>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -1,0 +1,171 @@
+rules_version = '2';
+
+// Assumed Data Model:
+//   Collection memos (ID: client ULID/UUID) -> fields:
+//     ownerId: string (required, immutable, <= 128)
+//     content: string (required, <= 20000)
+//     tags: list (required, <= 50)
+//     isPinned: bool (required)
+//     attachmentIds: list (required, <= 9)
+//     links: list (required, <= 30)
+//     createdAt: number (required, immutable, > 0)
+//     updatedAt: number (required, > 0)
+//     deletedAt: number or null (required)
+//   Collection attachments (ID: client ULID/UUID) -> fields:
+//     ownerId: string (required, immutable, <= 128)
+//     originalName: string (required, <= 255)
+//     mimeType: string (required, <= 100, image/*)
+//     size: number (required, > 0, <= 750000)
+//     dataUrl: string (required, <= 900000, starts with data:image/)
+//     createdAt: number (required, immutable, > 0)
+//   Collection user_settings (ID: userId == request.auth.uid) -> fields:
+//     ownerId: string (required, immutable, == userId, <= 128)
+//     pinnedTags: list (required, <= 100)
+//     dailyReviewRules: map (required, keys: scope, tag, rangeDays, count)
+//     dailyReviewProgress: map or null (required; when map: date, memoIds, currentIndex, completed)
+//     updatedAt: number (required, > 0)
+//
+// Access Matrix:
+//   Collection memos -> get/list: owner only (resource.data.ownerId == request.auth.uid);
+//     create: authenticated owner (request.resource.data.ownerId == request.auth.uid, isValidMemo);
+//     update: owner only (ownerId and createdAt immutable, isValidMemo);
+//     delete: owner only.
+//   Collection attachments -> get/list: owner only (resource.data.ownerId == request.auth.uid);
+//     create: authenticated owner (request.resource.data.ownerId == request.auth.uid, isValidAttachment);
+//     update: denied (attachments are immutable);
+//     delete: owner only.
+//   Collection user_settings -> get/list/delete: owner only (userId == request.auth.uid);
+//     create: owner only (ownerId == userId, isValidUserSettings);
+//     update: owner only (ownerId immutable, isValidUserSettings).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidMemo(data) {
+      return hasRequiredFields([
+          'ownerId', 'content', 'tags', 'isPinned', 'attachmentIds',
+          'links', 'createdAt', 'updatedAt', 'deletedAt'
+        ])
+        && hasOnlyAllowedFields([
+          'ownerId', 'content', 'tags', 'isPinned', 'attachmentIds',
+          'links', 'createdAt', 'updatedAt', 'deletedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.content is string && data.content.size() <= 20000
+        && data.tags is list && data.tags.size() <= 50
+        && data.isPinned is bool
+        && data.attachmentIds is list && data.attachmentIds.size() <= 9
+        && data.links is list && data.links.size() <= 30
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt > 0
+        && (data.deletedAt == null || (data.deletedAt is number && data.deletedAt > 0));
+    }
+
+    function isValidAttachment(data) {
+      return hasRequiredFields([
+          'ownerId', 'originalName', 'mimeType', 'size', 'dataUrl', 'createdAt'
+        ])
+        && hasOnlyAllowedFields([
+          'ownerId', 'originalName', 'mimeType', 'size', 'dataUrl', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.originalName is string && data.originalName.size() > 0 && data.originalName.size() <= 255
+        && data.mimeType is string && data.mimeType.size() <= 100
+        && data.mimeType.matches('^image/[a-zA-Z0-9.+_-]+$')
+        && data.size is number && data.size > 0 && data.size <= 750000
+        && data.dataUrl is string && data.dataUrl.size() > 0 && data.dataUrl.size() <= 900000
+        && data.dataUrl.matches('^data:image/[a-zA-Z0-9.+_-]+;base64,[A-Za-z0-9+/=]+$')
+        && data.createdAt is number && data.createdAt > 0;
+    }
+
+    function isValidDailyReviewRules(rules) {
+      return rules is map
+        && rules.keys().hasAll(['scope', 'tag', 'rangeDays', 'count'])
+        && rules.keys().hasOnly(['scope', 'tag', 'rangeDays', 'count'])
+        && rules.scope in ['all', 'include_tag', 'exclude_tag', 'untagged']
+        && (rules.tag == null || (rules.tag is string && rules.tag.size() <= 100))
+        && (rules.rangeDays == null || (rules.rangeDays is number && rules.rangeDays >= 1 && rules.rangeDays <= 3650))
+        && rules.count is number && rules.count >= 1 && rules.count <= 50;
+    }
+
+    function isValidDailyReviewProgress(progress) {
+      return progress == null
+        || (
+          progress is map
+          && progress.keys().hasAll(['date', 'memoIds', 'currentIndex', 'completed'])
+          && progress.keys().hasOnly(['date', 'memoIds', 'currentIndex', 'completed'])
+          && progress.date is string && progress.date.size() <= 20
+          && progress.memoIds is list && progress.memoIds.size() <= 50
+          && progress.currentIndex is number && progress.currentIndex >= 0 && progress.currentIndex <= 50
+          && progress.completed is bool
+        );
+    }
+
+    function isValidUserSettings(data) {
+      return hasRequiredFields([
+          'ownerId', 'pinnedTags', 'dailyReviewRules', 'dailyReviewProgress', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields([
+          'ownerId', 'pinnedTags', 'dailyReviewRules', 'dailyReviewProgress', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.pinnedTags is list && data.pinnedTags.size() <= 100
+        && isValidDailyReviewRules(data.dailyReviewRules)
+        && isValidDailyReviewProgress(data.dailyReviewProgress)
+        && data.updatedAt is number && data.updatedAt > 0;
+    }
+
+    match /memos/{memoId} {
+      allow get, list: if isDocOwner();
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidMemo(request.resource.data);
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidMemo(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /attachments/{attachmentId} {
+      allow get, list: if isDocOwner();
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidAttachment(request.resource.data);
+      allow update: if false;
+      allow delete: if isDocOwner();
+    }
+
+    match /user_settings/{userId} {
+      allow get, list, delete: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && request.resource.data.ownerId == userId
+        && isValidUserSettings(request.resource.data);
+      allow update: if isOwner(userId)
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidUserSettings(request.resource.data);
+    }
+  }
+}

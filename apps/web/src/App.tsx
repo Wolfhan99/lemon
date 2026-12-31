@@ -7,21 +7,35 @@ import {
   reviewApi,
   statsApi,
   tagsApi,
+  toUserDto,
   type MemoFilterParams,
 } from './api/client';
 import { CommandSearchModal } from './components/CommandSearchModal';
 import { DailyReviewView } from './components/DailyReviewView';
+import { EmailAuthModal } from './components/EmailAuthModal';
 import { MemoCard } from './components/MemoCard';
 import { MemoComposer, type ComposerLinkItem } from './components/MemoComposer';
 import { LightboxModal, LinkPickerModal, SettingsModal, StatsModal } from './components/Modals';
+import { MobileAuthBridge, isMobileAuthRoute } from './components/MobileAuthBridge';
 import { RandomWalkView } from './components/RandomWalkView';
 import { Sidebar, type MainPage } from './components/Sidebar';
 import { TopSearchBar } from './components/TopSearchBar';
 import { TrashView } from './components/TrashView';
-import { LoginPage } from './pages/LoginPage';
+import {
+  auth,
+  getStandaloneBrowserUrl,
+  isEmbeddedWebview,
+  onAuthStateChanged,
+} from './firebase';
 
 const THEME_KEY = 'lemon_theme';
 const RECENT_SEARCH_KEY = 'lemon_recent_searches';
+const POPUP_FALLBACK_CODES = new Set([
+  'auth/popup-blocked',
+  'auth/popup-closed-by-user',
+  'auth/cancelled-popup-request',
+  'auth/unauthorized-domain',
+]);
 
 export default function App() {
   const queryClient = useQueryClient();
@@ -52,8 +66,26 @@ export default function App() {
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<{ url: string; caption: string } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<UserDto | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [showBrowserFallback, setShowBrowserFallback] = useState(() => isEmbeddedWebview());
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      setUser(fbUser ? toUserDto(fbUser) : null);
+      setAuthReady(true);
+      if (!fbUser) {
+        queryClient.clear();
+      }
+    });
+    return () => unsubscribe();
+  }, [queryClient]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -93,17 +125,34 @@ export default function App() {
     });
   }
 
-  // Auth Query
-  const meQuery = useQuery({
-    queryKey: ['auth-me'],
-    queryFn: () => authApi.session(),
-    retry: false,
-  });
+  async function handleGoogleSignIn(): Promise<UserDto | null> {
+    setAuthError(null);
+    setSigningIn(true);
+    try {
+      const { user: signedInUser } = await authApi.signInGoogle();
+      if (signedInUser) {
+        setUser(signedInUser);
+        invalidateWorkspace();
+        notify(`欢迎回来，${signedInUser.displayName}`);
+      }
+      return signedInUser;
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (POPUP_FALLBACK_CODES.has(code)) {
+        setShowBrowserFallback(true);
+      }
+      const msg = err instanceof Error ? err.message : 'Google 登录失败，请重试';
+      setAuthError(msg);
+      notify('请先完成 Google 登录以保存云端笔记');
+      return null;
+    } finally {
+      setSigningIn(false);
+    }
+  }
 
-  const user: UserDto | null = meQuery.data?.user ?? null;
   const authed = Boolean(user);
 
-  // Core Data Queries
+  // Core Data Queries (strictly gated on Firebase Auth)
   const memosQuery = useQuery({
     queryKey: ['memos', filters],
     queryFn: () => memosApi.list(filters),
@@ -238,10 +287,15 @@ export default function App() {
     await authApi.logout();
     queryClient.clear();
     setSettingsOpen(false);
-    void queryClient.invalidateQueries({ queryKey: ['auth-me'] });
+    setActivePage('all');
+    notify('已退出登录');
   }
 
-  if (meQuery.isLoading) {
+  if (isMobileAuthRoute()) {
+    return <MobileAuthBridge />;
+  }
+
+  if (!authReady) {
     return (
       <div
         className="min-h-screen flex items-center justify-center text-xs"
@@ -249,17 +303,6 @@ export default function App() {
       >
         正在连接 Lemon...
       </div>
-    );
-  }
-
-  if (!user) {
-    return (
-      <LoginPage
-        onSuccess={(loggedInUser) => {
-          queryClient.setQueryData(['auth-me'], { user: loggedInUser });
-          invalidateWorkspace();
-        }}
-      />
     );
   }
 
@@ -282,11 +325,17 @@ export default function App() {
       <div className="flex-1 w-full max-w-[960px] mx-auto flex relative px-2 sm:px-5 pt-2 pb-16">
         <div className={zenMode ? 'opacity-15 pointer-events-none transition-opacity' : 'transition-opacity'}>
           <Sidebar
-            displayName={user.displayName}
+            displayName={user?.displayName ?? 'Lemon'}
             theme={theme}
             onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
             onOpenSettings={() => setSettingsOpen(true)}
-            onOpenStats={() => setStatsOpen(true)}
+            onOpenStats={() => {
+              if (!authed) {
+                void handleGoogleSignIn();
+                return;
+              }
+              setStatsOpen(true);
+            }}
             overview={overviewQuery.data}
             heatmapDays={heatmapQuery.data?.days ?? []}
             tags={tagsQuery.data?.tags ?? []}
@@ -319,6 +368,55 @@ export default function App() {
         </div>
 
         <main className="flex-1 min-w-0 max-w-[668px] mx-auto w-full pl-0 md:pl-5 pt-2">
+          {!authed && (
+            <div
+              className="fl-card px-4 py-3 mb-4 flex flex-wrap items-center justify-between gap-3 text-xs"
+              style={{ borderColor: 'var(--fl-border-strong)' }}
+            >
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-semibold" style={{ color: 'var(--fl-text)' }}>
+                  登录账号开启多端云同步（邮箱密码 / Google）
+                </div>
+                <div style={{ color: 'var(--fl-text-muted)' }}>
+                  {authError || '记录加密保存在私有 Firestore 云端，手机 App 与网页端实时同步。'}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setAuthModalOpen(true)}
+                  className="px-3.5 py-1.5 rounded-lg text-white font-medium cursor-pointer"
+                  style={{ backgroundColor: 'var(--fl-green)' }}
+                >
+                  邮箱登录 / 注册
+                </button>
+                <button
+                  type="button"
+                  disabled={signingIn}
+                  onClick={() => void handleGoogleSignIn()}
+                  className="px-3 py-1.5 rounded-lg font-medium cursor-pointer disabled:opacity-60"
+                  style={{
+                    backgroundColor: 'var(--fl-subtle)',
+                    color: 'var(--fl-text-secondary)',
+                  }}
+                >
+                  {signingIn ? '登录中...' : 'Google 登录'}
+                </button>
+                {showBrowserFallback && (
+                  <a
+                    href={getStandaloneBrowserUrl()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1.5 rounded-lg underline"
+                    style={{ color: 'var(--fl-green-text)' }}
+                  >
+                    Open in Browser to Sign In
+                  </a>
+                )}
+              </div>
+            </div>
+          )}
+
           {activePage === 'all' && (
             <>
               <div className={zenMode ? 'opacity-15 pointer-events-none transition-opacity' : 'transition-opacity'}>
@@ -330,7 +428,13 @@ export default function App() {
                   onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
                   onChangeFilters={setFilters}
                   onSaveRecentSearch={saveRecentSearch}
-                  onOpenCommandSearch={() => setCmdSearchOpen(true)}
+                  onOpenCommandSearch={() => {
+                    if (!authed) {
+                      setAuthModalOpen(true);
+                      return;
+                    }
+                    setCmdSearchOpen(true);
+                  }}
                   onResetFilters={() => setFilters({ sort: 'desc' })}
                 />
               </div>
@@ -340,14 +444,25 @@ export default function App() {
                 commentTarget={commentTarget}
                 linkedMemos={linkedMemos}
                 zenMode={zenMode}
-                submitting={createMemoMutation.isPending}
+                submitting={createMemoMutation.isPending || signingIn}
                 onClearCommentTarget={() => setCommentTarget(null)}
-                onOpenLinkPicker={() => setLinkPickerOpen(true)}
+                onOpenLinkPicker={() => {
+                  if (!authed) {
+                    setAuthModalOpen(true);
+                    return;
+                  }
+                  setLinkPickerOpen(true);
+                }}
                 onRemoveLink={(id) =>
                   setLinkedMemos((prev) => prev.filter((l) => l.targetMemoId !== id))
                 }
                 onToggleZenMode={() => setZenMode((z) => !z)}
                 onPublish={async (input) => {
+                  if (!auth.currentUser) {
+                    setAuthModalOpen(true);
+                    notify('请先登录或注册账号以保存闪念');
+                    return;
+                  }
                   await createMemoMutation.mutateAsync(input);
                 }}
                 onNotify={notify}
@@ -358,7 +473,14 @@ export default function App() {
                   zenMode ? 'opacity-15 pointer-events-none transition-opacity' : 'transition-opacity'
                 }`}
               >
-                {memosQuery.isLoading ? (
+                {!authed ? (
+                  <div className="fl-card py-12 px-6 text-center space-y-2">
+                    <div className="text-sm font-medium">在上方写下你的第一条闪念</div>
+                    <div className="text-xs" style={{ color: 'var(--fl-text-muted)' }}>
+                      发送时将自动提示使用 Google 账号登录，或点击上方「Google 登录」加载已有云端笔记
+                    </div>
+                  </div>
+                ) : memosQuery.isLoading ? (
                   <div
                     className="fl-card p-10 text-center text-xs"
                     style={{ color: 'var(--fl-text-muted)' }}
@@ -422,61 +544,87 @@ export default function App() {
             </>
           )}
 
-          {activePage === 'daily' && (
-            <DailyReviewView
-              data={dailyData}
-              loading={dailyReviewQuery.isLoading}
-              tags={tagsQuery.data?.tags ?? []}
-              onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
-              onSaveRules={async (rules) => {
-                await reviewApi.saveDailyRules(rules);
-                await queryClient.invalidateQueries({ queryKey: ['review-daily'] });
-                notify('回顾规则已更新');
-              }}
-              onSaveProgress={(date, currentIndex, completed) => {
-                queryClient.setQueryData(['review-daily'], (old: typeof dailyData) =>
-                  old ? { ...old, currentIndex, completed } : old,
-                );
-                void reviewApi.saveDailyProgress(date, currentIndex, completed);
-              }}
-              onCreateComment={async (targetMemoId, content) => {
-                await createMemoMutation.mutateAsync({
-                  content,
-                  links: [{ targetMemoId, linkType: 'comment' }],
-                });
-              }}
-              onTagClick={(tag) => {
-                setActivePage('all');
-                setFilters((prev) => ({ ...prev, tag }));
-              }}
-              onJumpToMemo={jumpToMemo}
-              onOpenLightbox={(url, caption) => setLightboxImage({ url, caption })}
-              onGoRandomWalk={() => setActivePage('random')}
-            />
-          )}
+          {activePage === 'daily' &&
+            (authed ? (
+              <DailyReviewView
+                data={dailyData}
+                loading={dailyReviewQuery.isLoading}
+                tags={tagsQuery.data?.tags ?? []}
+                onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+                onSaveRules={async (rules) => {
+                  await reviewApi.saveDailyRules(rules);
+                  await queryClient.invalidateQueries({ queryKey: ['review-daily'] });
+                  notify('回顾规则已更新');
+                }}
+                onSaveProgress={(date, currentIndex, completed) => {
+                  queryClient.setQueryData(['review-daily'], (old: typeof dailyData) =>
+                    old ? { ...old, currentIndex, completed } : old,
+                  );
+                  void reviewApi.saveDailyProgress(date, currentIndex, completed);
+                }}
+                onCreateComment={async (targetMemoId, content) => {
+                  await createMemoMutation.mutateAsync({
+                    content,
+                    links: [{ targetMemoId, linkType: 'comment' }],
+                  });
+                }}
+                onTagClick={(tag) => {
+                  setActivePage('all');
+                  setFilters((prev) => ({ ...prev, tag }));
+                }}
+                onJumpToMemo={jumpToMemo}
+                onOpenLightbox={(url, caption) => setLightboxImage({ url, caption })}
+                onGoRandomWalk={() => setActivePage('random')}
+              />
+            ) : (
+              <div className="fl-card py-12 px-6 text-center space-y-3">
+                <div className="text-sm font-medium">登录 Google 账号即可开启每日回顾</div>
+                <button
+                  type="button"
+                  onClick={() => void handleGoogleSignIn()}
+                  className="px-4 py-1.5 rounded-lg text-xs text-white font-medium cursor-pointer"
+                  style={{ backgroundColor: 'var(--fl-green)' }}
+                >
+                  使用 Google 账号登录
+                </button>
+              </div>
+            ))}
 
-          {activePage === 'random' && (
-            <RandomWalkView
-              onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
-              onCreateComment={async (targetMemoId, content) => {
-                await createMemoMutation.mutateAsync({
-                  content,
-                  links: [{ targetMemoId, linkType: 'comment' }],
-                });
-              }}
-              onTagClick={(tag) => {
-                setActivePage('all');
-                setFilters((prev) => ({ ...prev, tag }));
-              }}
-              onOpenLightbox={(url, caption) => setLightboxImage({ url, caption })}
-              onGoAllMemos={() => setActivePage('all')}
-            />
-          )}
+          {activePage === 'random' &&
+            (authed ? (
+              <RandomWalkView
+                onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+                onCreateComment={async (targetMemoId, content) => {
+                  await createMemoMutation.mutateAsync({
+                    content,
+                    links: [{ targetMemoId, linkType: 'comment' }],
+                  });
+                }}
+                onTagClick={(tag) => {
+                  setActivePage('all');
+                  setFilters((prev) => ({ ...prev, tag }));
+                }}
+                onOpenLightbox={(url, caption) => setLightboxImage({ url, caption })}
+                onGoAllMemos={() => setActivePage('all')}
+              />
+            ) : (
+              <div className="fl-card py-12 px-6 text-center space-y-3">
+                <div className="text-sm font-medium">登录 Google 账号即可开启随机漫步</div>
+                <button
+                  type="button"
+                  onClick={() => void handleGoogleSignIn()}
+                  className="px-4 py-1.5 rounded-lg text-xs text-white font-medium cursor-pointer"
+                  style={{ backgroundColor: 'var(--fl-green)' }}
+                >
+                  使用 Google 账号登录
+                </button>
+              </div>
+            ))}
 
           {activePage === 'trash' && (
             <TrashView
               items={trashQuery.data?.items ?? []}
-              loading={trashQuery.isLoading}
+              loading={authed && trashQuery.isLoading}
               onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
               onRestore={(id) => restoreMemoMutation.mutate(id)}
               onHardDelete={(id) => {
@@ -496,7 +644,7 @@ export default function App() {
 
       {/* Modals */}
       <CommandSearchModal
-        open={cmdSearchOpen}
+        open={authed && cmdSearchOpen}
         initialFilters={filters}
         tags={tagsQuery.data?.tags ?? []}
         onClose={() => setCmdSearchOpen(false)}
@@ -509,7 +657,7 @@ export default function App() {
       />
 
       <LinkPickerModal
-        open={linkPickerOpen}
+        open={authed && linkPickerOpen}
         selected={linkedMemos}
         onToggle={(item) =>
           setLinkedMemos((prev) =>
@@ -524,7 +672,7 @@ export default function App() {
       <LightboxModal image={lightboxImage} onClose={() => setLightboxImage(null)} />
 
       <StatsModal
-        open={statsOpen}
+        open={authed && statsOpen}
         overview={overviewQuery.data}
         tags={tagsQuery.data?.tags ?? []}
         onClose={() => setStatsOpen(false)}
@@ -539,9 +687,20 @@ export default function App() {
         user={user}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+        onSignIn={() => setAuthModalOpen(true)}
         onLogout={() => void handleLogout()}
         onClose={() => setSettingsOpen(false)}
         onNotify={notify}
+      />
+
+      <EmailAuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onSuccess={(loggedInUser) => {
+          setUser(loggedInUser);
+          invalidateWorkspace();
+          notify(`欢迎回来，${loggedInUser.displayName}`);
+        }}
       />
 
       {toast && (

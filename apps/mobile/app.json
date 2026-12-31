@@ -2,7 +2,8 @@
   "expo": {
     "name": "Lemon",
     "slug": "lemon-notes",
-    "version": "0.1.0",
+    "scheme": "lemon",
+    "version": "0.2.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",

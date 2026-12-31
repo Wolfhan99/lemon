@@ -21,10 +21,10 @@ import { MobileDailyReview } from './components/MobileDailyReview';
 import { MobileMemoCard } from './components/MobileMemoCard';
 import { MobileRandomWalk } from './components/MobileRandomWalk';
 import {
-  loadStoredSession,
   loadStoredTheme,
   mobileApi,
   saveStoredTheme,
+  subscribeAuth,
 } from './lib/api';
 import { formatTimestamp } from './lib/format';
 import { getThemeColors, type ThemeMode } from './lib/theme';
@@ -56,21 +56,12 @@ function LemonMobileApp() {
   const colors = getThemeColors(themeMode);
 
   useEffect(() => {
-    void (async () => {
-      try {
-        const savedTheme = await loadStoredTheme();
-        setThemeMode(savedTheme);
-        const session = await loadStoredSession();
-        if (session) {
-          const { user: me } = await mobileApi.me();
-          setUser(me);
-        }
-      } catch {
-        setUser(null);
-      } finally {
-        setBooting(false);
-      }
-    })();
+    void loadStoredTheme().then(setThemeMode).catch(() => {});
+    const unsubscribe = subscribeAuth((authedUser) => {
+      setUser(authedUser);
+      setBooting(false);
+    });
+    return () => unsubscribe();
   }, []);
 
   const authed = Boolean(user);

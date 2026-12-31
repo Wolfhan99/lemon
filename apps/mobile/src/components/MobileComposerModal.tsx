@@ -78,17 +78,22 @@ export const MobileComposerModal: React.FC<MobileComposerModalProps> = ({
         return;
       }
       const res = useCamera
-        ? await ImagePicker.launchCameraAsync({ quality: 0.85 })
+        ? await ImagePicker.launchCameraAsync({ quality: 0.45, base64: true })
         : await ImagePicker.launchImageLibraryAsync({
             mediaTypes: ['images'],
-            quality: 0.85,
+            quality: 0.45,
+            base64: true,
           });
       if (res.canceled || !res.assets?.length) return;
       const asset = res.assets[0];
+      if (!asset.base64) {
+        Alert.alert('上传失败', '无法读取所选图片数据');
+        return;
+      }
       setUploading(true);
       const mime = asset.mimeType || 'image/jpeg';
       const filename = asset.fileName || `photo-${Date.now()}.jpg`;
-      const { attachment } = await mobileApi.uploadImage(asset.uri, mime, filename);
+      const { attachment } = await mobileApi.uploadImage(asset.base64, mime, filename);
       setAttachments((prev) => [...prev, attachment]);
     } catch (err) {
       Alert.alert('上传失败', err instanceof Error ? err.message : '请稍后重试');
