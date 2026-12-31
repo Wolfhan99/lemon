@@ -6,7 +6,8 @@
   "packageManager": "pnpm@12.21.0",
   "scripts": {
     "dev:server": "pnpm --filter @lemon/server dev",
-    "build": "pnpm --filter @lemon/shared build && pnpm --filter @lemon/server build",
+    "dev:web": "pnpm --filter @lemon/web dev",
+    "build": "pnpm --filter @lemon/shared build && pnpm --filter @lemon/server build && pnpm --filter @lemon/web build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test"
   }
