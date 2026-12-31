@@ -437,7 +437,10 @@ export const mobileApi = {
     return { memo };
   },
 
-  updateMemo: async (id: string, input: { content?: string; isPinned?: boolean }) => {
+  updateMemo: async (
+    id: string,
+    input: { content?: string; isPinned?: boolean; attachmentIds?: string[] },
+  ) => {
     const uid = requireUid();
     const ref = doc(db, 'memos', id);
     const snap = await getDoc(ref);
@@ -445,11 +448,16 @@ export const mobileApi = {
     const existing = snap.data() as StoredMemoDoc;
     const nextContent =
       input.content !== undefined ? input.content.trim().slice(0, 20000) : existing.content;
+    const nextAttachmentIds =
+      input.attachmentIds !== undefined
+        ? input.attachmentIds.slice(0, 9)
+        : existing.attachmentIds;
     const nextDoc: StoredMemoDoc = {
       ...existing,
       content: nextContent,
       tags: input.content !== undefined ? extractTags(nextContent).slice(0, 50) : existing.tags,
       isPinned: input.isPinned !== undefined ? Boolean(input.isPinned) : existing.isPinned,
+      attachmentIds: nextAttachmentIds,
       updatedAt: Date.now(),
     };
     await updateDoc(ref, { ...nextDoc });

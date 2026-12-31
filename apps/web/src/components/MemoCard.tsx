@@ -1,4 +1,4 @@
-import type { MemoDto } from '@lemon/shared';
+import { toggleTodoAtLine, type MemoDto } from '@lemon/shared';
 import { MoreHorizontal } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { formatTimestamp } from '../lib/format';
@@ -235,6 +235,12 @@ export const MemoCard: React.FC<MemoCardProps> = ({
             content={memo.content}
             searchQuery={searchQuery}
             onTagClick={onTagClick}
+            onToggleTodo={(lineIdx) => {
+              const next = toggleTodoAtLine(memo.content, lineIdx);
+              if (next !== memo.content) {
+                void onSaveEdit(memo.id, next);
+              }
+            }}
           />
 
           {/* Attachments Grid */}

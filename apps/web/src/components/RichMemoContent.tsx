@@ -1,13 +1,18 @@
-import React from 'react';
+import {
+  parseInlineTokens,
+  parseMemoBlocks,
+  type InlineToken,
+  type MemoBlock,
+} from '@lemon/shared';
+import React, { useMemo } from 'react';
 
 interface RichMemoContentProps {
   content: string;
   searchQuery?: string;
   onTagClick?: (tag: string) => void;
+  onToggleTodo?: (lineIndex: number) => void;
   className?: string;
 }
-
-const TRAILING_PUNCT = /[.,;:!?，。；：！？、)\]}>"'”’]+$/;
 
 function highlightSearch(text: string, query?: string, keyPrefix = ''): React.ReactNode {
   if (!query || !query.trim()) return text;
@@ -25,153 +30,240 @@ function highlightSearch(text: string, query?: string, keyPrefix = ''): React.Re
 }
 
 function renderInlineTokens(
-  line: string,
+  tokens: InlineToken[],
   searchQuery: string | undefined,
   onTagClick: ((tag: string) => void) | undefined,
-  lineIdx: number,
+  lineKey: string,
 ): React.ReactNode[] {
-  // Matches: `code` | ==highlight== | **bold** | __underline__ | #multi/tag
-  const tokenRegex =
-    /(`[^`\n]+`|==[^=\n]+==|\*\*[^*\n]+\*\*|__[^_\n]+__|(?:^|\s)#[^\s#]+)/g;
-  const nodes: React.ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let tokenIdx = 0;
-
-  while ((match = tokenRegex.exec(line)) !== null) {
-    const start = match.index;
-    const raw = match[0];
-    if (start > lastIndex) {
-      nodes.push(
-        <React.Fragment key={`${lineIdx}-p-${tokenIdx++}`}>
-          {highlightSearch(line.slice(lastIndex, start), searchQuery, `${lineIdx}-${tokenIdx}`)}
-        </React.Fragment>,
-      );
-    }
-
-    if (raw.startsWith('`') && raw.endsWith('`')) {
-      nodes.push(
-        <code
-          key={`${lineIdx}-c-${tokenIdx++}`}
-          className="px-1.5 py-0.5 rounded text-xs font-mono"
-          style={{ backgroundColor: 'var(--fl-subtle)' }}
-        >
-          {raw.slice(1, -1)}
-        </code>,
-      );
-    } else if (raw.startsWith('==') && raw.endsWith('==')) {
-      nodes.push(
-        <span key={`${lineIdx}-h-${tokenIdx++}`} className="fl-mark">
-          {highlightSearch(raw.slice(2, -2), searchQuery, `${lineIdx}-h-${tokenIdx}`)}
-        </span>,
-      );
-    } else if (raw.startsWith('**') && raw.endsWith('**')) {
-      nodes.push(
-        <strong key={`${lineIdx}-b-${tokenIdx++}`} className="font-semibold">
-          {highlightSearch(raw.slice(2, -2), searchQuery, `${lineIdx}-b-${tokenIdx}`)}
-        </strong>,
-      );
-    } else if (raw.startsWith('__') && raw.endsWith('__')) {
-      nodes.push(
-        <span key={`${lineIdx}-u-${tokenIdx++}`} className="underline underline-offset-2">
-          {highlightSearch(raw.slice(2, -2), searchQuery, `${lineIdx}-u-${tokenIdx}`)}
-        </span>,
-      );
-    } else {
-      const leadingSpace = raw.startsWith(' ') || raw.startsWith('\t') ? raw[0] : '';
-      const hashToken = leadingSpace ? raw.slice(1) : raw;
-      const body = hashToken.slice(1);
-      const trailingMatch = body.match(TRAILING_PUNCT);
-      const trailing = trailingMatch ? trailingMatch[0] : '';
-      const cleanTag = trailing ? body.slice(0, -trailing.length) : body;
-
-      if (cleanTag && !cleanTag.startsWith('/') && !cleanTag.endsWith('/') && !cleanTag.includes('//')) {
-        nodes.push(
-          <React.Fragment key={`${lineIdx}-tag-${tokenIdx++}`}>
-            {leadingSpace}
+  return tokens.map((tok, idx) => {
+    const k = `${lineKey}-${idx}`;
+    switch (tok.type) {
+      case 'text':
+        return (
+          <React.Fragment key={k}>
+            {highlightSearch(tok.value, searchQuery, k)}
+          </React.Fragment>
+        );
+      case 'code':
+        return (
+          <code
+            key={k}
+            className="px-1.5 py-0.5 rounded text-xs font-mono"
+            style={{ backgroundColor: 'var(--fl-subtle)' }}
+          >
+            {tok.value}
+          </code>
+        );
+      case 'highlight':
+        return (
+          <span key={k} className="fl-mark">
+            {highlightSearch(tok.value, searchQuery, k)}
+          </span>
+        );
+      case 'bold':
+        return (
+          <strong key={k} className="font-semibold">
+            {highlightSearch(tok.value, searchQuery, k)}
+          </strong>
+        );
+      case 'italic':
+        return (
+          <em key={k} className="italic">
+            {highlightSearch(tok.value, searchQuery, k)}
+          </em>
+        );
+      case 'underline':
+        return (
+          <span key={k} className="underline underline-offset-2">
+            {highlightSearch(tok.value, searchQuery, k)}
+          </span>
+        );
+      case 'strike':
+        return (
+          <span key={k} className="line-through opacity-65">
+            {highlightSearch(tok.value, searchQuery, k)}
+          </span>
+        );
+      case 'link':
+        return (
+          <a
+            key={k}
+            href={tok.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="underline underline-offset-2 hover:opacity-80"
+            style={{ color: 'var(--fl-tag-text)' }}
+          >
+            {highlightSearch(tok.label, searchQuery, k)}
+          </a>
+        );
+      case 'tag':
+        return (
+          <React.Fragment key={k}>
+            {tok.leadingSpace}
             <span
               className="fl-tag"
               onClick={(e) => {
                 e.stopPropagation();
-                onTagClick?.(cleanTag);
+                onTagClick?.(tok.tag);
               }}
             >
-              #{highlightSearch(cleanTag, searchQuery, `${lineIdx}-tg-${tokenIdx}`)}
+              #{highlightSearch(tok.tag, searchQuery, k)}
             </span>
-            {trailing}
-          </React.Fragment>,
+            {tok.trailing}
+          </React.Fragment>
         );
-      } else {
-        nodes.push(
-          <React.Fragment key={`${lineIdx}-raw-${tokenIdx++}`}>
-            {highlightSearch(raw, searchQuery, `${lineIdx}-rw-${tokenIdx}`)}
-          </React.Fragment>,
-        );
-      }
     }
-
-    lastIndex = start + raw.length;
-  }
-
-  if (lastIndex < line.length) {
-    nodes.push(
-      <React.Fragment key={`${lineIdx}-tail`}>
-        {highlightSearch(line.slice(lastIndex), searchQuery, `${lineIdx}-tail`)}
-      </React.Fragment>,
-    );
-  }
-
-  return nodes;
+  });
 }
 
 export const RichMemoContent: React.FC<RichMemoContentProps> = ({
   content,
   searchQuery,
   onTagClick,
+  onToggleTodo,
   className = 'text-[15px] leading-[1.75] break-words',
 }) => {
-  const lines = content.split('\n');
+  const blocks = useMemo(() => parseMemoBlocks(content), [content]);
 
-  return (
-    <div className={className}>
-      {lines.map((line, idx) => {
-        if (!line.trim()) {
-          return <div key={idx} className="h-2.5" />;
-        }
+  function renderBlock(block: MemoBlock) {
+    const key = `b-${block.lineIndex}-${block.type}`;
+    switch (block.type) {
+      case 'empty':
+        return <div key={key} className="h-2.5" />;
 
-        const bulletMatch = line.match(/^\s*-\s+(.*)$/);
-        if (bulletMatch) {
-          return (
-            <div key={idx} className="flex items-start gap-2">
-              <span className="select-none mt-[1px]" style={{ color: 'var(--fl-text-muted)' }}>
-                •
-              </span>
-              <span className="flex-1 min-w-0">
-                {renderInlineTokens(bulletMatch[1], searchQuery, onTagClick, idx)}
-              </span>
-            </div>
-          );
-        }
+      case 'divider':
+        return (
+          <hr
+            key={key}
+            className="my-2.5 border-0 h-px"
+            style={{ backgroundColor: 'var(--fl-border)' }}
+          />
+        );
 
-        const orderedMatch = line.match(/^\s*(\d+\.)\s+(.*)$/);
-        if (orderedMatch) {
-          return (
-            <div key={idx} className="flex items-start gap-1.5">
-              <span
-                className="select-none tabular-nums text-[13.5px] mt-[1px]"
+      case 'heading': {
+        const headingClass =
+          block.level === 1
+            ? 'text-lg font-bold mt-1 mb-0.5'
+            : block.level === 2
+              ? 'text-base font-bold mt-1 mb-0.5'
+              : 'text-[15.5px] font-semibold mt-0.5';
+        return (
+          <div key={key} className={headingClass}>
+            {renderInlineTokens(parseInlineTokens(block.text), searchQuery, onTagClick, key)}
+          </div>
+        );
+      }
+
+      case 'todo':
+        return (
+          <div key={key} className="flex items-start gap-2 my-0.5">
+            <button
+              type="button"
+              disabled={!onToggleTodo}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleTodo?.(block.lineIndex);
+              }}
+              className="w-4 h-4 mt-[5px] rounded border flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:cursor-default"
+              style={{
+                borderColor: block.checked ? 'var(--fl-green)' : 'var(--fl-border-strong, #ccc)',
+                backgroundColor: block.checked ? 'var(--fl-green)' : 'transparent',
+                color: '#fff',
+              }}
+              aria-label={block.checked ? '取消完成' : '标记完成'}
+            >
+              {block.checked ? <span className="text-[10px] leading-none font-bold">✓</span> : null}
+            </button>
+            <span
+              className={`flex-1 min-w-0 ${block.checked ? 'line-through opacity-55' : ''}`}
+            >
+              {renderInlineTokens(parseInlineTokens(block.text), searchQuery, onTagClick, key)}
+            </span>
+          </div>
+        );
+
+      case 'bullet':
+        return (
+          <div
+            key={key}
+            className="flex items-start gap-2"
+            style={{ paddingLeft: `${block.indent * 16}px` }}
+          >
+            <span className="select-none mt-[1px]" style={{ color: 'var(--fl-green)' }}>
+              •
+            </span>
+            <span className="flex-1 min-w-0">
+              {renderInlineTokens(parseInlineTokens(block.text), searchQuery, onTagClick, key)}
+            </span>
+          </div>
+        );
+
+      case 'ordered':
+        return (
+          <div
+            key={key}
+            className="flex items-start gap-1.5"
+            style={{ paddingLeft: `${block.indent * 16}px` }}
+          >
+            <span
+              className="select-none tabular-nums text-[13.5px] mt-[1px]"
+              style={{ color: 'var(--fl-text-muted)' }}
+            >
+              {block.marker}
+            </span>
+            <span className="flex-1 min-w-0">
+              {renderInlineTokens(parseInlineTokens(block.text), searchQuery, onTagClick, key)}
+            </span>
+          </div>
+        );
+
+      case 'quote':
+        return (
+          <blockquote
+            key={key}
+            className="my-1 pl-3 py-1 rounded-r text-[14.5px]"
+            style={{
+              borderLeft: '3px solid var(--fl-green)',
+              backgroundColor: 'var(--fl-subtle)',
+              color: 'var(--fl-text-secondary)',
+            }}
+          >
+            {renderInlineTokens(parseInlineTokens(block.text), searchQuery, onTagClick, key)}
+          </blockquote>
+        );
+
+      case 'codeblock':
+        return (
+          <pre
+            key={key}
+            className="my-1.5 p-3 rounded-lg text-xs font-mono overflow-x-auto"
+            style={{
+              backgroundColor: 'var(--fl-subtle)',
+              border: '1px solid var(--fl-border)',
+            }}
+          >
+            {block.language ? (
+              <div
+                className="text-[10px] uppercase mb-1 select-none"
                 style={{ color: 'var(--fl-text-muted)' }}
               >
-                {orderedMatch[1]}
-              </span>
-              <span className="flex-1 min-w-0">
-                {renderInlineTokens(orderedMatch[2], searchQuery, onTagClick, idx)}
-              </span>
-            </div>
-          );
-        }
+                {block.language}
+              </div>
+            ) : null}
+            <code>{block.code}</code>
+          </pre>
+        );
 
-        return <div key={idx}>{renderInlineTokens(line, searchQuery, onTagClick, idx)}</div>;
-      })}
-    </div>
-  );
+      case 'paragraph':
+        return (
+          <div key={key}>
+            {renderInlineTokens(parseInlineTokens(block.text), searchQuery, onTagClick, key)}
+          </div>
+        );
+    }
+  }
+
+  return <div className={className}>{blocks.map(renderBlock)}</div>;
 };

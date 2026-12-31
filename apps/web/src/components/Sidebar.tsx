@@ -230,7 +230,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className="text-[11px] font-semibold px-1.5 py-[1px] rounded"
               style={{ backgroundColor: '#323232', color: '#facc15' }}
             >
-              VPS
+              CLOUD
             </span>
             <ChevronDown size={13} style={{ color: 'var(--fl-text-muted)' }} />
           </button>
