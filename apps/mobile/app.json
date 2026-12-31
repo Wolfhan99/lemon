@@ -1,0 +1,41 @@
+{
+  "expo": {
+    "name": "Lemon",
+    "slug": "lemon-notes",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#fafafa"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.wolfhan99.lemon"
+    },
+    "android": {
+      "package": "com.wolfhan99.lemon",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#fafafa"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.READ_MEDIA_IMAGES"
+      ]
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "允许 Lemon 访问相册以向卡片添加图片",
+          "cameraPermission": "允许 Lemon 使用相机拍照记录闪念"
+        }
+      ]
+    ]
+  }
+}
